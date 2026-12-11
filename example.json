@@ -1,0 +1,8 @@
+{
+  "hour_utc": 0,
+  "items": [
+    {"key":"photo-1","topic":"process","image":"https://example.org/one.jpg","caption":"Behind the scenes."},
+    {"key":"reel-1","topic":"tutorial","reel":"https://example.org/one.mp4","caption":"How it works."},
+    {"key":"photo-2","topic":"process","image":"https://example.org/two.jpg","caption":"The finished product."}
+  ]
+}
