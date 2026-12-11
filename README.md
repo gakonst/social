@@ -127,7 +127,8 @@ social ig resolve "$IG" state "$DAY" "$VERIFIED_MEDIA_ID" --commit
 ## Other mutations
 
 `post-json` and `delete-json` take a relative path and a JSON object on
-stdin. These are direct API operations, not simulations. They require
+stdin. POST sends a JSON body. DELETE encodes the object as query parameters
+(use `{}` for none); do not put secrets in these parameters. These are direct API operations, not simulations. They require
 `--commit`, do not enforce an ad budget, and never automatically retry.
 Do not grant an unattended agent unrestricted write access. Example for
 pausing a Meta campaign you control:
@@ -152,3 +153,19 @@ The simulation runs the production state transitions against a seeded peer
 and journal with response loss, storage faults, restarts and processing
 delays. It replays every seed and compares the sequence of persisted states.
 Tests need neither live credentials nor platform writes.
+
+
+### Offline CLI checks
+
+Run `zig build integration` with Python 3 (standard library only), or run
+`zig build test` for both Zig and integration tests. The test build uses a
+separate entry point restricted to a loopback port and a fixed clock.
+The installed CLI has neither override. The harness supplies dummy tokens
+and temporary directories, not your environment or account state.
+
+It runs each catalog alias as a subprocess and checks the route, parameters,
+headers, response and exit status. Scripted sequences exercise pagination,
+mutations, photo and Reel publication, reaction-based ranking, and recovery
+after lost responses. Each tick starts a new process. Any unexpected HTTP
+request fails the test. Fixtures check the client contract, not whether a
+platform has granted your app a scope or still accepts a field.

@@ -66,10 +66,27 @@ fn mutate(a: api.Api, op: Str, path: Str) !void {
     var fba = std.heap.FixedBufferAllocator.init(&validation);
     const doc = try std.json.parseFromSliceLeaky(api.Value, fba.allocator(), input[0..n], .{});
     if (doc != .object) return error.ExpectedObject;
-    var result = try a.request(if (eq(op, "post-json")) .POST else .DELETE, path, .{}, input[0..n]);
+    var result = if (eq(op, "post-json"))
+        try a.request(.POST, path, .{}, input[0..n])
+    else
+        try delete(a, path, doc);
     try api.scrub(&result, 0);
     try api.emit(result);
 }
+// Zig 0.15 HTTP sends DELETE without a body. Keep structured parameters
+// as compact JSON and pass scalar strings without JSON quoting.
+fn delete(a: api.Api, path: Str, doc: api.Value) !api.Value {
+    var params = api.Params{};
+    var values: [32768]u8 = undefined;
+    var w = std.Io.Writer.fixed(&values);
+    for (doc.object.keys(), doc.object.values()) |key, value| {
+        const start = w.end;
+        if (value == .string) try w.writeAll(value.string) else try std.json.Stringify.value(value, .{}, &w);
+        try params.set(key, w.buffered()[start..]);
+    }
+    return a.request(.DELETE, path, params, null);
+}
+
 const Query = struct {
     buf: [1024]u8 = undefined,
     path: Str = "",

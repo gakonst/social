@@ -141,7 +141,8 @@ pub fn run(op: Str, args: []const Str) !void {
     };
     try s.validate(id);
     if (inspect) return api.emit(s);
-    const now = std.time.timestamp();
+    const entry = @import("root");
+    const now = if (@hasDecl(entry, "fixtureTime")) try entry.fixtureTime() else std.time.timestamp();
     if (now < 0) return error.BadClock;
     const day: u32 = @intCast(@divFloor(now, 86400));
     if (resolve) {
@@ -181,11 +182,19 @@ fn step(s: *State, q: Queue, day: u32, hour: u8, commit: bool, d: anytype, peer:
         if (last.day == day) return .{ .status = "already_published" };
     }
     if (hour < q.hour_utc) return .{ .status = "not_due" };
+    var sampled = false;
     for (s.posts) |*p| {
-        if (p.sample == null) p.sample = try peer.sample(p.media);
+        if (p.sample == null) {
+            p.sample = try peer.sample(p.media);
+            sampled = true;
+        }
     }
     try s.validate(s.account);
-    const item = choose(q.items, s.posts) orelse return .{ .status = "empty" };
+    const item = choose(q.items, s.posts) orelse {
+        // Retain the final sample even when there is no next asset.
+        if (commit and sampled) try d.save(s.*);
+        return .{ .status = "empty" };
+    };
     if (!commit) return .{ .status = "planned", .next = item };
     const n = s.posts.len;
     if (n == history.len) return error.JournalFull;

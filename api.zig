@@ -100,7 +100,11 @@ pub const Api = struct {
         return .{ .platform = platform, .version = v, .token = token };
     }
     pub fn request(a: Api, method: std.http.Method, path: Str, p: Params, body: ?Str) !Value {
-        const root: Str = switch (a.platform) {
+        const entry = @import("root");
+        var buf: [64]u8 = undefined;
+        const root: Str = if (@hasDecl(entry, "fixtureRoot"))
+            try entry.fixtureRoot(&buf, a.platform)
+        else switch (a.platform) {
             .ig => "https://graph.instagram.com",
             .meta => "https://graph.facebook.com",
             .tt => "https://business-api.tiktok.com/open_api",
