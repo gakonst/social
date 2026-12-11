@@ -1,0 +1,50 @@
+ig profile :id fields=id,username,account_type,media_count,followers_count,follows_count,biography,website
+ig posts :id/media fields=id,caption,media_type,media_product_type,timestamp,permalink,like_count,comments_count
+ig stories :id/stories fields=id,media_type,media_url,timestamp
+ig tagged :id/tags fields=id,caption,permalink
+ig media :id fields=id,caption,media_type,timestamp,permalink,like_count,comments_count,media_url
+ig children :id/children fields=id,media_type,media_url
+ig comments :id/comments fields=id,text,timestamp,username,like_count
+ig replies :id/replies fields=id,text,timestamp,username
+ig insights :id/insights metric=reach,saved,shares
+ig audience :id/insights metric=reach period=day
+ig inbox :id/conversations platform=instagram
+ig messages :id/messages fields=id,message,from,to,created_time
+ig quota :id/content_publishing_limit fields=config,quota_usage
+ig status :id fields=id,status_code,status
+meta ad-accounts me/adaccounts fields=id,name,account_status,currency,timezone_name
+meta pages me/accounts fields=id,name,instagram_business_account
+meta businesses me/businesses fields=id,name
+meta campaigns :id/campaigns fields=id,name,objective,status,effective_status
+meta adsets :id/adsets fields=id,name,campaign_id,status,daily_budget
+meta ads :id/ads fields=id,name,adset_id,effective_status,creative
+meta creatives :id/adcreatives fields=id,name,object_story_id,thumbnail_url
+meta audiences :id/customaudiences fields=id,name,subtype
+meta pixels :id/adspixels fields=id,name
+meta report :id/insights fields=impressions,reach,clicks,spend,actions date_preset=last_7d
+tt profile business/get
+tt posts business/video/list
+tt comments business/comment/list
+tt replies business/comment/reply/list
+tt status business/publish/status
+tt campaigns campaign/get
+tt adgroups adgroup/get
+tt ads ad/get
+tt identities identity/get
+tt report report/integrated/get
+tt advertisers advertiser/info
+ig me me fields=user_id,username
+ig feed :id/media fields=id,caption,timestamp,like_count,comments_count,comments.limit(10){id,text,username,timestamp}
+ig performance :id/media fields=id,permalink,like_count,comments_count,insights.metric(reach,saved,shares)
+ig conversation :id fields=id,participants,updated_time,messages.limit(25){id,message,from,created_time}
+ig webhooks :id/subscribed_apps
+meta permissions me/permissions
+meta account :id fields=id,name,currency,timezone_name,amount_spent,balance,spend_cap,account_status
+meta spend :id/insights fields=campaign_id,campaign_name,spend,impressions,clicks,actions level=campaign time_increment=1 date_preset=last_7d
+meta owned-accounts :id/owned_ad_accounts fields=id,name,currency,account_status
+meta videos :id/advideos fields=id,title,created_time
+meta images :id/adimages fields=id,hash,url
+meta leads :id/leads
+tt centers bc/get
+tt assets bc/asset/get
+tt videos file/video/ad/search
