@@ -301,6 +301,51 @@ class CLI(unittest.TestCase):
         self.assertEqual(self.tick()[0]["status"], "already_published")
         self.assertEqual(json.loads(self.journal.read_text())["posts"][0]["media"], ID)
 
+    def test_tiktok_publish_and_learn(self):
+        account = "acct_7-a"
+        args = ("tt", "tick", account, "q.json", ".", "--commit")
+        self.cli(*args, error="TikTokRequiresVideo")
+        video = self.queue["items"][1]
+        self.queue["items"] = [video, dict(video, key="unrelated", topic="other"),
+                               dict(video, key="followup")]
+        self.save_queue()
+        self.assertEqual(self.cli("tt", "plan", account, "q.json", ".")[0]["next"], dict(video, image=None))
+        created = {"code": 0, "data": {"share_id": "v_pub/abc+123="}}
+        self.cli(*args, replies=[created])
+        self.wire(0, "POST", "/tt/v1.3/business/video/publish/", body={
+            "business_id": account, "video_url": video["reel"], "post_info": {"caption": video["caption"]}})
+        for status, expected in [("PROCESSING_DOWNLOAD", "processing"),
+                                 ("SEND_TO_USER_INBOX", "awaiting_creator"),
+                                 ("PUBLISH_COMPLETE", "processing")]:
+            reply = {"code": 0, "data": {"status": status}}
+            self.assertEqual(self.cli(*args, replies=[reply])[0]["status"], expected)
+            self.wire(0, "GET", "/tt/v1.3/business/publish/status/",
+                      {"business_id": account, "publish_id": "v_pub/abc+123="})
+        done = {"code": 0, "data": {"status": "PUBLISH_COMPLETE", "post_ids": [ID]}}
+        self.assertEqual(self.cli(*args, replies=[done])[0]["status"], "published")
+        self.assertEqual(self.cli(*args)[0]["status"], "already_published")
+        row = {"item_id": "99", "likes": 2, "comments": 3}
+        sample = {"code": 0, "data": {"videos": [row]}}
+        self.cli(*args, day=DAY+1, replies=[sample], error="WrongVideo")
+        row["item_id"] = ID
+        result = self.cli(*args, day=DAY+1, replies=[sample, created])
+        self.wire(0, "GET", "/tt/v1.3/business/video/list/",
+                  {"business_id": account, "fields": '["item_id","likes","comments"]',
+                   "filters": '{"video_ids":["' + ID + '"]}'})
+        self.assertEqual(result[0]["state"]["posts"][-1]["key"], "followup")
+
+    def test_tiktok_lost_publish_and_account_isolation(self):
+        self.queue["items"] = self.queue["items"][1:2]
+        self.save_queue()
+        args = ("tt", "tick", "7", "q.json", ".", "--commit")
+        self.cli(*args, replies=[None], error="error")
+        self.cli(*args, error="ReconciliationRequired")
+        self.assertFalse(self.journal.exists())
+        self.assertEqual(self.cli("ig", "history", "7", ".")[0]["posts"], [])
+        self.cli("tt", "resolve", "7", ".", str(DAY), ID, "--commit")
+        self.assertEqual(self.cli("tt", "history", "7", ".")[0]["posts"][0]["media"], ID)
+        self.cli("tt", "history", "../x", ".", error="InvalidBusinessId")
+
     def test_no_writes_when_invalid(self):
         self.queue["hour_utc"] = 2
         self.save_queue()

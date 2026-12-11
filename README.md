@@ -41,7 +41,7 @@ Instagram Login needs a professional account, basic access, and
 `instagram_business_content_publish` for publishing. Comments, messaging,
 insights and ads have additional permissions and eligibility checks.
 For Facebook Login, use `meta pages` to find the linked Instagram account,
-then use the Instagram read aliases under `meta`. The daily publisher uses
+then use the Instagram read aliases under `meta`. The Instagram publisher uses
 Instagram Login only. Use an advertiser-authorized token for ads; Business
 Center and organic access are separate grants. Not all fields or edges are
 available for every login, account, media type or API version.
@@ -123,6 +123,31 @@ key for a future attempt. Never delete the journal to retry a write.
 ```sh
 social ig resolve "$IG" state "$DAY" "$VERIFIED_MEDIA_ID" --commit
 ```
+
+## TikTok video publishing
+
+Use an authorized TikTok Business account with Organic API publishing
+and video list access. `BUSINESS_ID` is the account's open ID, **not** an
+advertiser ID. Use a queue containing only `reel` URLs accessible to TikTok.
+These commands use the same ranking policy as Instagram, but separate
+`tt-ACCOUNT.json` journals and locks. The first committed tick submits the
+video for publication. There is no implicit private or draft mode.
+
+```sh
+social tt plan "$BUSINESS_ID" videos.json state
+social tt tick "$BUSINESS_ID" videos.json state --commit
+social tt history "$BUSINESS_ID" state
+```
+
+Each subsequent tick polls `business/publish/status` using the returned
+share ID. A completed upload without a post ID stays pending. An inbox
+handoff reports `awaiting_creator`: finish in TikTok, then verify the post.
+The CLI never resubmits while pending. After a lost response, inspect
+`social tt posts business_id="$BUSINESS_ID"` and use `tt resolve` with the
+same arguments as `ig resolve`. Only mark a submission not-published
+after verifying it cannot still publish. The next selection samples
+likes and comments from `business/video/list` for the exact post ID.
+Mocked tests cover this flow; live use requires approved access.
 
 ## Other mutations
 

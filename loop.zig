@@ -9,7 +9,7 @@ var raw_queue: [4 * MiB + 1]u8 = undefined;
 var raw_state: [4 * MiB + 1]u8 = undefined;
 var parse_space: [24 * MiB]u8 = undefined;
 var history: [max_items]Post = undefined;
-var container_buf: [32]u8 = undefined;
+var container_buf: [256]u8 = undefined;
 var media_buf: [32]u8 = undefined;
 
 const Item = struct {
@@ -49,6 +49,7 @@ const Post = struct {
 };
 const State = struct {
     account: Str,
+    platform: api.Platform = .ig,
     posts: []Post,
     fn validate(s: State, id: Str) !void {
         if (!eq(s.account, id) or s.posts.len > max_items) return error.InvalidState;
@@ -60,7 +61,7 @@ const State = struct {
                 if (!api.numeric(p.media)) return error.BadMedia;
             } else {
                 if (i + 1 != s.posts.len or p.sample != null or p.media.len != 0) return error.InvalidPending;
-                if (p.phase != .creating and !api.numeric(p.container)) return error.BadContainer;
+                if (p.phase != .creating and !validContainer(s.platform, p.container)) return error.BadContainer;
             }
             if (p.sample) |x| if (x.likes > 100_000_000_000 or x.comments > 100_000_000_000) return error.BadReaction;
         }
@@ -115,7 +116,7 @@ fn load(comptime T: type, dir: std.fs.Dir, name: Str, buf: []u8, a: std.mem.Allo
 pub fn handles(op: Str) bool {
     return eq(op, "plan") or eq(op, "tick") or eq(op, "history") or eq(op, "resolve");
 }
-pub fn run(op: Str, args: []const Str) !void {
+pub fn run(platform: api.Platform, op: Str, args: []const Str) !void {
     const inspect = eq(op, "history");
     const resolve = eq(op, "resolve");
     const commit = args.len > 0 and eq(args[args.len - 1], "--commit");
@@ -125,20 +126,24 @@ pub fn run(op: Str, args: []const Str) !void {
         if (args.len != 5 or !commit) return error.ExpectedResolutionAndCommit;
     } else if ((args.len != 3 or commit) and !(args.len == 4 and commit and eq(op, "tick"))) return error.ExpectedAccountQueueAndDirectory;
     const id = args[0];
-    if (!api.numeric(id)) return error.ExpectedNumericAccount;
+    if (platform == .tt) {
+        if (!label(id)) return error.InvalidBusinessId;
+    } else if (!api.numeric(id)) return error.ExpectedNumericAccount;
+    const prefix: Str = if (platform == .tt) "tt-" else "";
     const folder = args[if (inspect or resolve) @as(usize, 1) else 2];
     var dir = try std.fs.cwd().openDir(folder, .{ .iterate = true });
     defer dir.close();
-    var name: [48]u8 = undefined;
-    var lock_name: [48]u8 = undefined;
-    const d = Disk{ .dir = dir, .name = try fmt(&name, "{s}.json", .{id}) };
-    const lock = if (commit) try dir.createFile(try fmt(&lock_name, "{s}.lock", .{id}), .{ .truncate = false, .lock = .exclusive, .lock_nonblocking = true, .mode = 0o600 }) else null;
+    var name: [80]u8 = undefined;
+    var lock_name: [80]u8 = undefined;
+    const d = Disk{ .dir = dir, .name = try fmt(&name, "{s}{s}.json", .{ prefix, id }) };
+    const lock = if (commit) try dir.createFile(try fmt(&lock_name, "{s}{s}.lock", .{ prefix, id }), .{ .truncate = false, .lock = .exclusive, .lock_nonblocking = true, .mode = 0o600 }) else null;
     defer if (lock) |f| f.close();
     var fba = std.heap.FixedBufferAllocator.init(&parse_space);
     var s = load(State, dir, d.name, &raw_state, fba.allocator()) catch |err| switch (err) {
-        error.FileNotFound => State{ .account = id, .posts = history[0..0] },
+        error.FileNotFound => State{ .platform = platform, .account = id, .posts = history[0..0] },
         else => return err,
     };
+    if (s.platform != platform) return error.WrongPlatform;
     try s.validate(id);
     if (inspect) return api.emit(s);
     const entry = @import("root");
@@ -152,8 +157,11 @@ pub fn run(op: Str, args: []const Str) !void {
     }
     const q = try load(Queue, std.fs.cwd(), args[1], &raw_queue, fba.allocator());
     try q.validate();
-    if (commit) _ = try api.Api.init(.ig);
-    var peer = Live{};
+    if (platform == .tt) for (q.items) |item| {
+        if (item.reel == null) return error.TikTokRequiresVideo;
+    };
+    if (commit) _ = try api.Api.init(platform);
+    var peer = Live{ .platform = platform, .account = id };
     const result = try step(&s, q, day, @intCast(@mod(@divFloor(now, 3600), 24)), commit, d, &peer);
     try api.emit(.{ .status = result.status, .next = result.next, .state = s });
 }
@@ -204,13 +212,19 @@ fn step(s: *State, q: Queue, day: u32, hour: u8, commit: bool, d: anytype, peer:
     // Commit intent first. A lost response must never trigger a blind retry.
     try d.save(s.*);
     const id = try peer.create(s.account, item);
-    if (!api.numeric(id)) return error.BadContainer;
+    if (!validContainer(s.platform, id)) return error.BadContainer;
     history[n].container = try fmt(&container_buf, "{s}", .{id});
     history[n].phase = .processing;
     try d.save(s.*);
     return .{ .status = "processing" };
 }
-const Processing = enum { waiting, ready, failed };
+fn validContainer(platform: api.Platform, id: Str) bool {
+    if (platform == .ig) return api.numeric(id);
+    if (id.len == 0 or id.len > container_buf.len) return false;
+    for (id) |c| if (c < 33 or c > 126) return false;
+    return true;
+}
+const Processing = union(enum) { waiting, ready, failed, published: Str, inbox };
 fn advance(s: *State, p: *Post, day: u32, d: anytype, peer: anytype) !Result {
     if (p.phase != .processing) return error.ReconciliationRequired;
     switch (try peer.status(p.container)) {
@@ -220,11 +234,19 @@ fn advance(s: *State, p: *Post, day: u32, d: anytype, peer: anytype) !Result {
             try d.save(s.*);
             return error.ContainerFailed;
         },
-        .ready => {},
+        .inbox => return .{ .status = "awaiting_creator" },
+        .published => |media| {
+            if (s.platform != .tt) return error.UnexpectedStatus;
+            return record(s, p, day, d, media);
+        },
+        .ready => if (s.platform != .ig) return error.UnexpectedStatus,
     }
     p.phase = .publishing;
     try d.save(s.*);
     const id = try peer.publish(s.account, p.container);
+    return record(s, p, day, d, id);
+}
+fn record(s: *State, p: *Post, day: u32, d: anytype, id: Str) !Result {
     if (!api.numeric(id)) return error.BadMedia;
     p.media = try fmt(&media_buf, "{s}", .{id});
     p.phase = .published;
@@ -233,6 +255,39 @@ fn advance(s: *State, p: *Post, day: u32, d: anytype, peer: anytype) !Result {
     return .{ .status = "published" };
 }
 const Live = struct {
+    platform: api.Platform,
+    account: Str,
+    fn ttGet(self: Live, edge: Str, params: api.Params) !api.Value {
+        var p = params;
+        try p.set("business_id", self.account);
+        const doc = try (try api.Api.init(.tt)).request(.GET, edge, p, null);
+        return api.field(doc, "data");
+    }
+    fn ttSample(self: Live, id: Str) !Sample {
+        var params = api.Params{};
+        try params.set("fields", "[\"item_id\",\"likes\",\"comments\"]");
+        try params.set("filters", try api.json(.{ .video_ids = .{id} }));
+        const data = try self.ttGet("business/video/list", params);
+        const rows = api.field(data, "videos");
+        if (rows != .array or rows.array.items.len != 1) return error.MissingReaction;
+        const row = rows.array.items[0];
+        if (!eq(api.string(api.field(row, "item_id")), id)) return error.WrongVideo;
+        return counts(api.field(row, "likes"), api.field(row, "comments"));
+    }
+    fn ttStatus(self: Live, id: Str) !Processing {
+        var params = api.Params{};
+        try params.set("publish_id", id);
+        const data = try self.ttGet("business/publish/status", params);
+        const status_code = api.string(api.field(data, "status"));
+        if (eq(status_code, "PROCESSING_DOWNLOAD")) return .waiting;
+        if (eq(status_code, "SEND_TO_USER_INBOX")) return .inbox;
+        if (eq(status_code, "FAILED")) return .failed;
+        if (!eq(status_code, "PUBLISH_COMPLETE")) return error.UnknownContainerStatus;
+        const posts = api.field(data, "post_ids");
+        if (posts == .null or (posts == .array and posts.array.items.len == 0)) return .waiting;
+        if (posts != .array or posts.array.items.len != 1) return error.AmbiguousPost;
+        return .{ .published = api.string(posts.array.items[0]) };
+    }
     fn get(id: Str, fields: Str) !api.Value {
         var params = api.Params{};
         try params.set("fields", fields);
@@ -243,18 +298,26 @@ const Live = struct {
         const doc = try (try api.Api.init(.ig)).request(.POST, try fmt(&path, "{s}/{s}", .{ id, edge }), .{}, body);
         return api.string(api.field(doc, "id"));
     }
-    fn sample(_: Live, id: Str) !Sample {
+    fn sample(self: Live, id: Str) !Sample {
+        if (self.platform == .tt) return self.ttSample(id);
         const v = try get(id, "like_count,comments_count");
-        const likes = api.field(v, "like_count");
-        const comments = api.field(v, "comments_count");
+        return counts(api.field(v, "like_count"), api.field(v, "comments_count"));
+    }
+    fn counts(likes: api.Value, comments: api.Value) !Sample {
         if (likes != .integer or comments != .integer or likes.integer < 0 or comments.integer < 0) return error.MissingReaction;
         return .{ .likes = @intCast(likes.integer), .comments = @intCast(comments.integer) };
     }
-    fn create(_: Live, id: Str, item: Item) !Str {
+    fn create(self: Live, id: Str, item: Item) !Str {
+        if (self.platform == .tt) {
+            const body = try api.json(.{ .business_id = id, .video_url = item.reel orelse return error.TikTokRequiresVideo, .post_info = .{ .caption = item.caption } });
+            const doc = try (try api.Api.init(.tt)).request(.POST, "business/video/publish", .{}, body);
+            return api.string(api.field(api.field(doc, "data"), "share_id"));
+        }
         const payload = if (item.image) |url| try api.json(.{ .image_url = url, .caption = item.caption }) else try api.json(.{ .video_url = item.reel.?, .media_type = "REELS", .caption = item.caption });
         return send(id, "media", payload);
     }
-    fn status(_: Live, id: Str) !Processing {
+    fn status(self: Live, id: Str) !Processing {
+        if (self.platform == .tt) return self.ttStatus(id);
         const v = try get(id, "status_code");
         const code = api.string(api.field(v, "status_code"));
         if (eq(code, "FINISHED")) return .ready;

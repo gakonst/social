@@ -9,9 +9,9 @@ const help =
     \\social ig|meta|tt get PATH [key=value ...] [--all]
     \\social ig|meta|tt ALIAS [ID] [key=value ...] [--all]
     \\social ig|meta|tt post-json|delete-json PATH --commit < body.json
-    \\social ig plan|tick ACCOUNT QUEUE.json STATE_DIR [--commit]
-    \\social ig history ACCOUNT STATE_DIR
-    \\social ig resolve ACCOUNT STATE_DIR UTC_DAY MEDIA_ID|not-published --commit
+    \\social ig|tt plan|tick ACCOUNT QUEUE.json STATE_DIR [--commit]
+    \\social ig|tt history ACCOUNT STATE_DIR
+    \\social ig|tt resolve ACCOUNT STATE_DIR UTC_DAY MEDIA_ID|not-published --commit
     \\
     \\Set SOCIAL_IG_TOKEN, SOCIAL_META_TOKEN or SOCIAL_TT_TOKEN.
     \\--all streams one JSON document per page. Use list for fields and defaults.
@@ -49,7 +49,7 @@ fn run() !void {
     if (n < 2) return error.MissingCommand;
     const platform = std.meta.stringToEnum(api.Platform, args[0]) orelse return error.InvalidPlatform;
     const op = args[1];
-    if (platform == .ig and loop.handles(op)) return loop.run(op, args[2..n]);
+    if (platform != .meta and loop.handles(op)) return loop.run(platform, op, args[2..n]);
     if (eq(op, "post-json") or eq(op, "delete-json")) {
         if (n != 4 or !eq(args[3], "--commit")) return error.CommitRequired;
         return mutate(try api.Api.init(platform), op, args[2]);
