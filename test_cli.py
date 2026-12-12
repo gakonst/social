@@ -15,6 +15,42 @@ DAY = 20000
 ID = "1234567890123456789"
 
 
+# Synthetic accessibility snapshots; no browser or Instagram credentials required.
+IG = "https://www.instagram.com/"
+HANDLE = "music.lab"
+CODE = "Ab_9-x"
+AVATAR = """- link "music.lab's profile picture" [ref=e1]
+"""
+ACCOUNT = AVATAR + '- text: "music.lab"\n'
+PROFILE = AVATAR + """- sectionheader
+  - link "music.lab" [ref=e2]
+  - link "Edit profile" [ref=e3]
+  - button "Change profile photo" [ref=e4]
+  - text: "1"
+  - text: "post"
+  - link "1,234 followers" [ref=e5]
+  - link "0 following" [ref=e6]
+- tablist
+  - link "99 followers" [ref=e7]
+"""
+POST = AVATAR + """- main
+  - link "music.lab" [ref=e2]
+  - button "More options" [ref=e3]
+  - separator
+  - button "View insights" [ref=e4]
+  - text: "never-print"
+"""
+MENU = POST + """- dialog "More options"
+  - button "Edit" [ref=e5]
+  - button "Remove from profile grid" [ref=e6]
+  - button "Delete" [ref=e7]
+"""
+CAPTION = "Café\n\n🎸"
+FILLED = """- textbox "Add a caption..." [ref=e8]: "Café 🎸"
+- button "7/2,200" [ref=e9]
+"""
+
+
 # Independent route expectations. New or renamed aliases need a fixture.
 # These are representative payloads, not a claim of live API eligibility.
 ROUTES = {
@@ -156,6 +192,149 @@ class CLI(unittest.TestCase):
             self.assertEqual(json.loads(data), body)
         else:
             self.assertEqual(data, b"")
+
+    def web(self, args, snapshot, url=IG + HANDLE + "/", caption=None, error=None):
+        view = {"url": url, "snapshot": snapshot}
+        if caption is not None:
+            view["caption"] = caption
+        docs = self.cli("ig", "web", *args, body=json.dumps(view).encode(), error=error,
+                        env={"SOCIAL_IG_TOKEN": ""})
+        if error:
+            self.assertEqual(docs, [])  # A rejected command must not emit an action.
+        else:
+            self.assertEqual(len(docs), 1)
+            return docs[0]
+
+    def web_click(self, args, snapshot, ref, label, external=False, **view):
+        if external:
+            self.web(args, snapshot, **view, error="CommitRequired")
+            self.web((*args, "--commit-now"), snapshot, **view, error="CommitRequired")
+            args = (*args, "--commit")
+        self.assertEqual(self.web(args, snapshot, **view),
+                         {"action": "click", "ref": ref, "label": label, "external": external})
+
+    def test_web_profile(self):
+        args = ("profile", HANDLE)
+        self.assertEqual(self.web(args, PROFILE), {"username": HANDLE, "posts": 1,
+                         "followers": 1234, "following": 0, "photo": True})
+        self.web(args, PROFILE, url="https://www.instagram.com.invalid/music.lab/", error="WrongOrigin")
+        self.web(args, PROFILE, url=IG + "elsewhere/", error="WrongAccount")
+        self.web(args, PROFILE.replace("Edit profile", "Follow"), error="MissingControl")
+        self.web(("profile", "music..lab"), PROFILE, error="BadUsername")
+        self.web(args, "x" * (256 * 1024), error="SnapshotTooLarge")
+
+    def test_web_insights(self):
+        args = ("insights", ID)
+        url = IG + f"insights/media/{ID}/"
+        snapshot = '- heading "Views" [level=3]\n'
+        for name, count in [("Views", "1,234"), ("Viewers", "701"), ("Interactions", "14"),
+                            ("Likes", "11"), ("Comments", "3"), ("Saves", "0"), ("Shares", "1.2K"),
+                            ("Follows", "1"), ("Profile visits", "7"), ("Accounts engaged", "12")]:
+            snapshot += f'- text: "{name}"\n- text: "{count}"\n'
+        metrics = {"views": 1234, "viewers": 701, "reach": None, "interactions": 14,
+                   "likes": 11, "comments": 3, "saves": 0, "shares": None, "follows": 1,
+                   "profile_visits": 7, "accounts_engaged": 12}
+        self.assertEqual(self.web(args, snapshot, url), {"media": ID, "metrics": metrics})
+        reached = snapshot + '- text: "Accounts reached"\n- text: "698"\n'
+        self.assertEqual(self.web(args, reached, url)["metrics"], dict(metrics, reach=698))
+        self.web(args, snapshot + snapshot, url, error="AmbiguousMetric")
+        self.web(args, '- heading "Views"\n- text: "Views"\n- text: "1,23"', url,
+                 error="InsightsUnavailable")
+        self.web(("insights", "7"), snapshot, url, error="WrongMedia")
+
+    def test_web_post_controls(self):
+        url = IG + f"reel/{CODE}/"
+        self.web_click(("insights-link", HANDLE, CODE), POST, "e4", "View insights", url=url)
+        self.web_click(("options", HANDLE, CODE), POST, "e3", "More options", url=IG + f"p/{CODE}/")
+        self.web_click(("edit", HANDLE, CODE), MENU, "e5", "Edit", url=url)
+        args = ("remove-grid", HANDLE, CODE)
+        self.web_click(args, MENU, "e6", "Remove from profile grid", external=True, url=url)
+        commit = (*args, "--commit")
+        self.web(commit, POST, url, error="NoMenu")
+        self.web(commit, MENU, IG + "reel/other/", error="WrongMedia")
+        self.web(commit, MENU.replace("music.lab's", "other's"), url, error="WrongAccount")
+        self.web(commit, MENU.replace('"music.lab"', '"other"'), url, error="MissingControl")
+        self.web(commit, MENU.replace("e6", "bad"), url, error="BadReference")
+        self.web(commit, MENU + '- button "Remove from profile grid" [ref=e9]', url,
+                 error="AmbiguousControl")
+
+    def test_web_edit_profile(self):
+        url = IG + "accounts/edit/"
+        editor = ACCOUNT + """- heading "Edit profile"
+- textbox "Bio" [ref=e2]: "Café 🎸"
+- button "Submit" [ref=e3]
+- button "Change photo" [ref=e4]
+"""
+        self.assertEqual(self.web(("bio", HANDLE), editor, url, CAPTION),
+                         {"action": "type", "ref": "e2", "text": CAPTION, "label": "Bio", "external": False})
+        self.web_click(("save-bio", HANDLE), editor, "e3", "Submit", external=True, url=url, caption=CAPTION)
+        self.web(("save-bio", HANDLE, "--commit"), editor, url, "Different", error="VerifyBio")
+        self.web(("bio", HANDLE), editor, url, "a" * 151, error="InvalidBio")
+        self.web_click(("photo", HANDLE), editor, "e4", "Change photo", external=True, url=url, caption=CAPTION)
+        dialog = ACCOUNT + '- dialog\n  - heading "Change profile photo"\n  - button "Upload photo" [ref=e5]'
+        self.web_click(("upload-photo", HANDLE), dialog, "e5", "Upload photo", external=True, url=url)
+        self.web(("upload-photo", HANDLE, "--commit"), editor, url, error="WrongView")
+
+    def test_web_edit_caption(self):
+        url = IG + f"reel/{CODE}/"
+        editor = ACCOUNT + '- dialog "Edit info"\n- heading "Edit info"\n- button "Done" [ref=e5]\n'
+        before = editor + '- textbox "Add a caption..." [ref=e8]: "Old"\n'
+        self.assertEqual(self.web(("edit-caption", HANDLE, CODE), before, url, CAPTION),
+                         {"action": "type", "ref": "e8", "text": CAPTION,
+                          "label": "Edit caption", "external": False})
+        args = ("save-caption", HANDLE, CODE)
+        self.web_click(args, editor + FILLED, "e5", "Done", external=True, url=url, caption=CAPTION)
+        self.web((*args, "--commit"), editor + FILLED, url, "Café\n\n🎵", error="VerifyCaption")
+        self.web((*args, "--commit"), before, url, CAPTION, error="VerifyCaption")
+
+    def test_web_compose_steps(self):
+        args = ("compose", HANDLE)
+        for step, label in [("new", "New post Create"), ("new", "New post"),
+                            ("post", "Post Post"), ("post", "Post")]:
+            self.web_click((*args, step), PROFILE + f'- link "{label}" [ref=e8]', "e8", label)
+        for step, dialog, label in [
+            ("media", "Create new post", "Select from computer"),
+            ("crop", "Crop", "Select crop"),
+            ("original", "Crop", "Original Photo outline icon"),
+            ("original", "Crop", "Original"),
+            ("portrait", "Crop", "9:16 Crop portrait icon"),
+            ("next", "Crop", "Next"),
+            ("cover", "Cover photo", "Select from computer"),
+        ]:
+            with self.subTest(step=step, label=label):
+                snapshot = f'- dialog "{dialog}"\n- button "Close" [ref=e1]\n- button "{label}" [ref=e2]'
+                self.web_click((*args, step), snapshot, "e2", label)
+        wrong_stage = '- dialog "Crop"\n- button "Close" [ref=e1]\n- button "Select from computer" [ref=e2]'
+        self.web((*args, "media"), wrong_stage, error="UnexpectedStage")
+        self.web((*args, "next"), PROFILE, error="NoComposer")
+
+    def test_web_compose_share(self):
+        editor = ACCOUNT + """- dialog "Create new post"
+- button "Close" [ref=e2]
+- heading "New reel" [level=1]
+- button "Share" [ref=e3]
+"""
+        empty = editor + '- textbox "Add a caption..." [ref=e8]\n- button "0/2,200" [ref=e9]'
+        typing = ("compose", HANDLE, "caption")
+        self.assertEqual(self.web(typing, empty, caption=CAPTION),
+                         {"action": "type", "ref": "e8", "text": CAPTION, "label": "Caption", "external": False})
+        self.web(typing, empty, error="MissingCaption")
+        self.web(typing, empty, caption="🎸" * 2201, error="InvalidCaption")
+        self.web(typing, editor + FILLED, caption=CAPTION, error="MissingControl")
+        check = ("compose", HANDLE, "verify")
+        self.assertEqual(self.web(check, editor + FILLED, caption=CAPTION), {"verified": True})
+        self.web(check, editor + FILLED, caption="other", error="VerifyCaption")
+        args = ("compose", HANDLE, "share")
+        self.web_click(args, editor + FILLED, "e3", "Share", external=True, caption=CAPTION)
+        commit = (*args, "--commit")
+        self.web(commit, editor + FILLED, caption="Café 🎸", error="VerifyCaption")
+        self.web(commit, editor.replace('"music.lab"', '"other"') + FILLED,
+                 caption=CAPTION, error="WrongAccount")
+        long = "a" * 1005
+        shortened = FILLED.replace("Café 🎸", long[:200] + "…").replace("7/", "1,005/")
+        self.web_click(args, editor + shortened, "e3", "Share", external=True, caption=long)
+        self.web(commit, editor + shortened, caption=long + "a", error="VerifyCaption")
+        self.web(commit, editor + shortened, caption="b" + long[1:], error="VerifyCaption")
 
     def test_catalog(self):
         catalog = (ROOT / "queries.txt").read_text()
@@ -300,6 +479,73 @@ class CLI(unittest.TestCase):
         self.cli(*resolve, ID, "--commit")
         self.assertEqual(self.tick()[0]["status"], "already_published")
         self.assertEqual(json.loads(self.journal.read_text())["posts"][0]["media"], ID)
+
+    def test_reel_options(self):
+        reel = self.queue["items"][1]
+        cover = "https://example.org/cover%201.jpg?x=a+b&size=900"
+        for account, options in enumerate([{}, {"cover_url": cover}, {"share_to_feed": True},
+                                           {"cover_url": cover, "share_to_feed": False}], 1):
+            with self.subTest(options=options):
+                item = dict(reel, **options)
+                self.queue["items"] = [item]
+                self.save_queue()
+                args = (str(account), "q.json", ".")
+                plan = self.cli("ig", "plan", *args, env={"SOCIAL_IG_TOKEN": ""})[0]
+                self.assertEqual(plan["next"], dict(item, image=None))
+                self.cli("ig", "tick", *args, "--commit", replies=[{"id": "42"}])
+                self.wire(0, "POST", f"/ig/v27.0/{account}/media", body={
+                    "video_url": item["reel"], "media_type": "REELS", "caption": item["caption"],
+                    **options})
+                if "share_to_feed" in options:
+                    self.assertIs(json.loads(self.http.calls[0][-1])["share_to_feed"], options["share_to_feed"])
+
+    def test_invalid_reel_options(self):
+        photo, reel = self.queue["items"][:2]
+        cover = "https://example.org/cover.jpg"
+        for url in ("", "http://example.org/cover.jpg", "https:///cover.jpg",
+                    "https://user:password@example.org/cover.jpg", "https://bad host/cover.jpg"):
+            self.queue["items"] = [dict(reel, cover_url=url)]
+            self.save_queue()
+            self.tick(error="ExpectedHttpsAsset")
+        for options in ({"cover_url": cover}, {"share_to_feed": False}):
+            self.queue["items"] = [dict(photo, **options)]
+            self.save_queue()
+            self.tick(error="InstagramReelRequired")
+            self.queue["items"] = [dict(reel, **options)]
+            self.save_queue()
+            self.cli("tt", "tick", "7", "q.json", ".", "--commit", error="InstagramReelRequired")
+        self.queue["items"] = [dict(reel, share_to_feed="false")]
+        self.save_queue()
+        self.tick(error="UnexpectedToken")
+        self.assertFalse(self.journal.exists())
+        self.assertFalse((self.work / "tt-7.json").exists())
+
+    def test_reel_uncertain_status(self):
+        self.queue["items"] = [dict(self.queue["items"][1], cover_url="https://example.org/cover.jpg",
+                                    share_to_feed=False)]
+        self.save_queue()
+        self.tick({"id": "42"})
+        pending = self.journal.read_bytes()
+        for reply in ({}, {"status_code": "UNRECOGNIZED"}):
+            self.tick(reply, error="UnknownContainerStatus")
+            self.assertEqual(self.journal.read_bytes(), pending)
+        self.tick({"status_code": "PUBLISHED", "id": "42"}, error="ReconciliationRequired")
+        self.tick(error="ReconciliationRequired")
+        post = self.cli("ig", "history", "7", ".")[0]["posts"][0]
+        self.assertEqual((post["phase"], post["container"], post["media"]), ("publishing", "42", ""))
+        self.cli("ig", "resolve", "7", ".", str(DAY), ID, "--commit")
+        self.assertEqual(self.tick()[0]["status"], "already_published")
+
+    def test_reel_missing_response_ids(self):
+        self.queue["items"] = [dict(self.queue["items"][1], cover_url="https://example.org/cover.jpg")]
+        self.save_queue()
+        self.tick({}, error="BadContainer")
+        self.tick(error="ReconciliationRequired")
+        self.cli("ig", "resolve", "7", ".", str(DAY), "not-published", "--commit")
+        self.tick({"id": "42"})
+        self.tick({"status_code": "FINISHED"}, {}, error="BadMedia")
+        self.tick(error="ReconciliationRequired")
+        self.assertNotIn("cover.jpg", self.journal.read_text())
 
     def test_tiktok_publish_and_learn(self):
         account = "acct_7-a"

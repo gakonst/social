@@ -18,7 +18,51 @@ const Item = struct {
     caption: Str = "",
     image: ?Str = null,
     reel: ?Str = null,
+    cover_url: ?Str = null,
+    share_to_feed: ?bool = null,
+
+    fn hasReelOptions(i: Item) bool {
+        return i.cover_url != null or i.share_to_feed != null;
+    }
+    // Keep the original plan fields (including null image/reel). Both plans
+    // and create requests omit unset Reel options, but preserve explicit false.
+    pub fn jsonStringify(i: Item, w: *std.json.Stringify) !void {
+        try w.beginObject();
+        inline for (.{ "key", "topic", "caption", "image", "reel" }) |name| {
+            try w.objectField(name);
+            try w.write(@field(i, name));
+        }
+        try i.writeOptions(w);
+        try w.endObject();
+    }
+    fn writeOptions(i: Item, w: *std.json.Stringify) !void {
+        inline for (.{ "cover_url", "share_to_feed" }) |name| {
+            if (@field(i, name)) |value| {
+                try w.objectField(name);
+                try w.write(value);
+            }
+        }
+    }
 };
+const Reel = struct {
+    item: Item,
+    pub fn jsonStringify(r: Reel, w: *std.json.Stringify) !void {
+        try w.beginObject();
+        try w.objectField("video_url");
+        try w.write(r.item.reel.?);
+        try w.objectField("media_type");
+        try w.write("REELS");
+        try w.objectField("caption");
+        try w.write(r.item.caption);
+        try r.item.writeOptions(w);
+        try w.endObject();
+    }
+};
+fn validateAsset(url: Str) !void {
+    for (url) |c| if (c <= ' ' or c == 127) return error.ExpectedHttpsAsset;
+    const u = std.Uri.parse(url) catch return error.ExpectedHttpsAsset;
+    if (!eq(u.scheme, "https") or u.host == null or u.host.?.isEmpty() or u.user != null) return error.ExpectedHttpsAsset;
+}
 const Queue = struct {
     hour_utc: u8,
     items: []const Item,
@@ -27,8 +71,9 @@ const Queue = struct {
         for (q.items, 0..) |i, j| {
             if (!label(i.key) or !label(i.topic) or (i.image == null) == (i.reel == null)) return error.InvalidItem;
             if (try std.unicode.utf8CountCodepoints(i.caption) > 2200) return error.CaptionTooLong;
-            const u = try std.Uri.parse(i.image orelse i.reel.?);
-            if (!eq(u.scheme, "https") or u.host == null or u.host.?.isEmpty() or u.user != null) return error.ExpectedHttpsAsset;
+            if (i.reel == null and i.hasReelOptions()) return error.InstagramReelRequired;
+            try validateAsset(i.image orelse i.reel.?);
+            if (i.cover_url) |url| try validateAsset(url);
             for (q.items[0..j]) |prev| if (eq(i.key, prev.key)) return error.DuplicateKey;
         }
     }
@@ -159,6 +204,7 @@ pub fn run(platform: api.Platform, op: Str, args: []const Str) !void {
     try q.validate();
     if (platform == .tt) for (q.items) |item| {
         if (item.reel == null) return error.TikTokRequiresVideo;
+        if (item.hasReelOptions()) return error.InstagramReelRequired;
     };
     if (commit) _ = try api.Api.init(platform);
     var peer = Live{ .platform = platform, .account = id };
@@ -224,7 +270,7 @@ fn validContainer(platform: api.Platform, id: Str) bool {
     for (id) |c| if (c < 33 or c > 126) return false;
     return true;
 }
-const Processing = union(enum) { waiting, ready, failed, published: Str, inbox };
+const Processing = union(enum) { waiting, ready, failed, published: Str, already_published, inbox };
 fn advance(s: *State, p: *Post, day: u32, d: anytype, peer: anytype) !Result {
     if (p.phase != .processing) return error.ReconciliationRequired;
     switch (try peer.status(p.container)) {
@@ -238,6 +284,13 @@ fn advance(s: *State, p: *Post, day: u32, d: anytype, peer: anytype) !Result {
         .published => |media| {
             if (s.platform != .tt) return error.UnexpectedStatus;
             return record(s, p, day, d, media);
+        },
+        .already_published => {
+            // Instagram reports the container ID, not the published media ID.
+            // Require a verified resolution instead of ever publishing again.
+            p.phase = .publishing;
+            try d.save(s.*);
+            return error.ReconciliationRequired;
         },
         .ready => if (s.platform != .ig) return error.UnexpectedStatus,
     }
@@ -313,7 +366,10 @@ const Live = struct {
             const doc = try (try api.Api.init(.tt)).request(.POST, "business/video/publish", .{}, body);
             return api.string(api.field(api.field(doc, "data"), "share_id"));
         }
-        const payload = if (item.image) |url| try api.json(.{ .image_url = url, .caption = item.caption }) else try api.json(.{ .video_url = item.reel.?, .media_type = "REELS", .caption = item.caption });
+        const payload = if (item.image) |url|
+            try api.json(.{ .image_url = url, .caption = item.caption })
+        else
+            try api.json(Reel{ .item = item });
         return send(id, "media", payload);
     }
     fn status(self: Live, id: Str) !Processing {
@@ -321,6 +377,7 @@ const Live = struct {
         const v = try get(id, "status_code");
         const code = api.string(api.field(v, "status_code"));
         if (eq(code, "FINISHED")) return .ready;
+        if (eq(code, "PUBLISHED")) return .already_published;
         if (eq(code, "IN_PROGRESS")) return .waiting;
         if (eq(code, "ERROR") or eq(code, "EXPIRED")) return .failed;
         return error.UnknownContainerStatus;

@@ -194,3 +194,30 @@ mutations, photo and Reel publication, reaction-based ranking, and recovery
 after lost responses. Each tick starts a new process. Any unexpected HTTP
 request fails the test. Fixtures check the client contract, not whether a
 platform has granted your app a scope or still accepts a field.
+
+### Signed-in browser transport
+
+`social ig web` is a bounded, one-step driver for a host with an Instagram tab.
+The host passes JSON on stdin with `url`, an English accessibility `snapshot`
+and, when needed, the exact `caption`. No login cookie is sent to the CLI.
+The command prints a metric record or one JSON action for the host to perform.
+It does not control a desktop or launch a browser by itself.
+
+    social ig web profile HANDLE < profile.json
+    social ig web insights MEDIA_ID < insights.json
+    social ig web compose HANDLE verify < composer.json
+    social ig web compose HANDLE share --commit < composer.json
+
+Hold an exclusive tab, verify profile ownership, then use fresh snapshots for
+`new post media crop portrait next cover sound next caption verify`. In each
+native file picker, use `social ig web picker FOLDER FILE select` then `open`
+on the refreshed sheet. Provide only the Instagram sheet, not other windows.
+The host verifies the staged files, album, exact origin, names, and ownership.
+Check that the original audio is on. The English editor may truncate long
+captions: the check compares the visible prefix and character count, so retain
+the original text in the host. Reserve the post durably before calling share.
+Reconcile every submission against the actual permalink; never retry an
+uncertain write. The browser bridge is separate from the Graph queue.
+
+For Graph Reels, optional `cover_url` (HTTPS) and `share_to_feed` (boolean)
+are passed through on creation. Omission preserves platform defaults.

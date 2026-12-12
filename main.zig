@@ -1,11 +1,16 @@
 const std = @import("std");
 const api = @import("api.zig");
 const loop = @import("loop.zig");
+const web = @import("web.zig");
 const eq = api.eq;
 const Str = api.Str;
 const catalog = @embedFile("queries.txt");
 const help =
     \\social list [filter]
+    \\social ig web profile HANDLE | insights MEDIA_ID < view.json
+    \\social ig web options|insights-link|remove-grid HANDLE CODE [--commit] < view.json
+    \\social ig web compose HANDLE STEP < view.json
+    \\social ig web picker FOLDER FILE select|open < view.json
     \\social ig|meta|tt get PATH [key=value ...] [--all]
     \\social ig|meta|tt ALIAS [ID] [key=value ...] [--all]
     \\social ig|meta|tt post-json|delete-json PATH --commit < body.json
@@ -49,6 +54,7 @@ fn run() !void {
     if (n < 2) return error.MissingCommand;
     const platform = std.meta.stringToEnum(api.Platform, args[0]) orelse return error.InvalidPlatform;
     const op = args[1];
+    if (platform == .ig and eq(op, "web")) return web.run(args[2..n]);
     if (platform != .meta and loop.handles(op)) return loop.run(platform, op, args[2..n]);
     if (eq(op, "post-json") or eq(op, "delete-json")) {
         if (n != 4 or !eq(args[3], "--commit")) return error.CommitRequired;
@@ -190,4 +196,6 @@ test "paging and credentials" {
 }
 test {
     _ = loop;
+    _ = web;
+    _ = @import("picker.zig");
 }
